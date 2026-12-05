@@ -14,7 +14,7 @@ if not exist "%VOID_RELEASE_HOME%" goto failed
 if /I "%VOID_RELEASE_SOURCE%"=="%VOID_RELEASE_TARGET%" goto register
 copy /Y "%VOID_RELEASE_SOURCE%" "%VOID_RELEASE_HOME%\VoidEye.new.exe" >nul
 if errorlevel 1 goto failed
-if exist "%VOID_RELEASE_TARGET%" start "" /wait "%VOID_RELEASE_TARGET%" --exit
+start "" /wait "%VOID_RELEASE_SOURCE%" --exit
 for /L %%N in (1,1,10) do (
     move /Y "%VOID_RELEASE_HOME%\VoidEye.new.exe" "%VOID_RELEASE_TARGET%" >nul 2>&1
     if not errorlevel 1 goto register

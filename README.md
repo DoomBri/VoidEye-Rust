@@ -6,12 +6,15 @@ A lightweight interactive ASCII-style eye live wallpaper for Windows. The eye fo
 
 ## Download and run
 
-**Requirements:** Windows 10 (64-bit). No Python, Rust, Ollama, or internet connection is required to run the wallpaper after downloading it.
+[**Download Void Eye for Windows x64**](https://github.com/DoomBri/VoidEye-Rust/releases/latest/download/Void.Eye.Rust_files.zip)
 
-1. Open the **Releases** section of this GitHub repository.
-2. Download the ready-to-run release ZIP (not the automatically generated `Source code` ZIP).
-3. Extract the entire ZIP into any folder. Do not run the BAT files from inside the archive.
-4. Double-click **`Install Wallpaper.bat`**. When the installer finishes, press any key to close its console window.
+[All releases](https://github.com/DoomBri/VoidEye-Rust/releases)
+
+**Requirements:** Windows 10 or Windows 11 (64-bit). No Python, Rust, Ollama, or internet connection is required to run the wallpaper after downloading it.
+
+1. Download the ready-to-run ZIP using the link above.
+2. Extract all files to a folder.
+3. Double-click **`Install Wallpaper.bat`**. When the installer finishes, press any key to close its console window.
 
 That's it! The wallpaper appears behind your desktop icons and starts automatically the next time you sign in to Windows.
 
@@ -34,12 +37,12 @@ Keep all release files together when installing. Do not download only the BAT fi
 - Native Rust application with no separate runtime setup required.
 - Fast startup at Windows sign-in, with no intentional startup delay.
 - Adjustable FPS and audio settings from the system tray.
-- Automatically pauses animation and background audio when a fullscreen application is detected or Windows is locked.
+- Pauses animation and both sounds when a fullscreen app, maximized browser, or tiled windows cover the desktop work area, or when the session is locked.
 - Supports the primary monitor.
 
 ## Controls
 
-Right-click the Void Eye icon in the Windows system tray (near the clock) to change volume and FPS, manage automatic startup, or stop the wallpaper. If the icon is hidden, open the tray's hidden icons menu.
+Right-click the Void Eye icon in the Windows system tray (near the clock) to change volume and FPS, manage automatic startup, change Windows taskbar auto-hide, or stop the wallpaper. If the icon is hidden, open the tray's hidden icons menu.
 
 In window mode:
 
@@ -58,6 +61,21 @@ Default settings: wallpaper 30 FPS, window mode 60 FPS, background volume 30%, b
 The installer copies the application to `%LOCALAPPDATA%\VoidEyeRust` and registers a Task Scheduler task named `VoidEyeRust-Logon` for the current user. The task starts at Windows sign-in with no additional delay. If Task Scheduler registration is unavailable, the application falls back to normal Windows startup instead.
 
 The first frame is rendered before audio initialization to help the wallpaper appear quickly. Actual startup time depends on the PC and Windows startup conditions.
+
+Wallpaper mode enables Windows taskbar auto-hide by default. The taskbar reappears when the pointer reaches its edge. Change **Automatically hide Windows taskbar** in the tray menu to keep the taskbar visible. Windows also shows the taskbar when needed, for example when Start is open. Void Eye uses Explorer's WorkerW or the layered Progman host on newer Windows 11 builds. Insider builds and third-party shells can change that layout.
+
+## Linux x86-64
+
+Download and extract the Linux tarball from [All releases](https://github.com/DoomBri/VoidEye-Rust/releases). From the extracted folder:
+
+    ./void-eye --window
+    ./void-eye --wallpaper
+
+Wallpaper mode requires an X11 session and a window manager that supports EWMH desktop windows. A desktop shell with its own opaque desktop window may cover Void Eye. Wayland can run window mode through XWayland. For audio, install the package that supplies `pacat` and use PulseAudio or PipeWire with its PulseAudio compatibility service.
+
+Linux settings are stored in `~/.config/void-eye/void_settings.json` or under `XDG_CONFIG_HOME`. On supported Xfce and KDE Plasma desktops, wallpaper mode can enable auto-hide for the bottom panel. Other desktops manage their own docks and panels. To keep the desktop's own panel setting, set `taskbar_autohide` to `false` in the config and restart the app.
+
+To run at login, add the absolute path to `void-eye --wallpaper` in your desktop's Startup Applications settings.
 
 You do not need to create a scheduled task or a startup shortcut manually. After installation, you can move or delete the original extracted release folder; the installed copy is separate.
 
@@ -79,7 +97,7 @@ Download and extract the new release ZIP, then run `Install Wallpaper.bat` again
 
 Only needed by developers who want to compile the application themselves. The prebuilt release does not require Rust.
 
-If the repository includes the `Source` directory, open a terminal in that directory and run:
+Open a terminal in the `Source` directory and run:
 
 ```sh
 cargo build --release --locked
@@ -94,3 +112,5 @@ Optional benchmark command:
 ```
 
 This saves rendering timings and a reference frame next to the executable.
+
+Developers can follow the [release checklist](RELEASE.md) to build and publish an update.
