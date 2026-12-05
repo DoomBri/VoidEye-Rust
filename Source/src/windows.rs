@@ -751,9 +751,7 @@ unsafe fn run() -> Result<(), String> {
             MUTE_BLINK => {
                 cfg.blink_sound = !cfg.blink_sound;
                 if !cfg.blink_sound {
-                    if let Some(wave) = &mut audio.blink {
-                        wave.stop();
-                    }
+                    audio.stop_blink();
                 }
             }
             AUTOHIDE => {
@@ -830,14 +828,14 @@ unsafe fn run() -> Result<(), String> {
             115 | 130 | 160 => cfg.wallpaper_fps = command - 100,
             200..=300 => {
                 cfg.background_volume = (command - 200) as u8;
-                if let Some(wave) = &mut audio.ambient {
-                    wave.volume(cfg.background_volume);
+                if audio.ambient.as_mut().is_some_and(|wave| !wave.volume(cfg.background_volume)) {
+                    audio.ambient = None;
                 }
             }
             400..=500 => {
                 cfg.blink_volume = (command - 400) as u8;
-                if let Some(wave) = &mut audio.blink {
-                    wave.volume(cfg.blink_volume);
+                if audio.blink.as_mut().is_some_and(|wave| !wave.volume(cfg.blink_volume)) {
+                    audio.blink = None;
                 }
             }
             _ => {}
@@ -867,10 +865,13 @@ unsafe fn run() -> Result<(), String> {
             && IsIconic(win) == 0
             && (mode != Mode::Wallpaper || !suspended);
         if let Some(wave) = &mut audio.ambient {
-            if active && cfg.background_sound && cfg.background_volume > 0 {
-                wave.play();
+            let ok = if active && cfg.background_sound && cfg.background_volume > 0 {
+                wave.play()
             } else {
-                wave.pause();
+                wave.pause()
+            };
+            if !ok {
+                audio.ambient = None;
             }
         }
         let dt = turn.saturating_duration_since(last).as_secs_f32().min(0.10);
@@ -893,9 +894,7 @@ unsafe fn run() -> Result<(), String> {
                 blink_id += 1;
                 next_blink = t + 3.45 + ((blink_id.wrapping_mul(71) % 113) as f32 / 113.) * 3.55;
                 if cfg.blink_sound && cfg.blink_volume > 0 {
-                    if let Some(wave) = &mut audio.blink {
-                        wave.play();
-                    }
+                    audio.play_blink(cfg.blink_volume);
                 }
             }
             let phase = ((t - blink_at) / 0.245).clamp(0., 1.);
@@ -912,8 +911,8 @@ unsafe fn run() -> Result<(), String> {
                 );
             }
             frames += 1;
-        } else if let Some(wave) = &mut audio.blink {
-            wave.stop();
+        } else {
+            audio.stop_blink();
         }
         // Draw before contacting the audio device or the notification area.
         if !tray_ready && (frames > 0 || entry.elapsed().as_millis() >= 250) {
