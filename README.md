@@ -56,6 +56,8 @@ In window mode:
 
 Default settings: wallpaper 30 FPS, window mode 60 FPS, background volume 30%, blink volume 55%. Settings are saved in `void_settings.json`.
 
+To check the blink sound on Windows, open window mode from the tray and press **Space**. Confirm that **Blink sound** is checked and **Blink volume** is above 0%. If the sound is still muted, check the Void Eye volume and output device in the Windows volume mixer while the app is playing.
+
 ## Automatic startup
 
 The installer copies the application to `%LOCALAPPDATA%\VoidEyeRust` and registers a Task Scheduler task named `VoidEyeRust-Logon` for the current user. The task starts at Windows sign-in with no additional delay. If Task Scheduler registration is unavailable, the application falls back to normal Windows startup instead.
