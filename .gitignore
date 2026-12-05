@@ -1,0 +1,17 @@
+# Build output / local state
+**/target/
+**/void_settings.json
+**/void_error.log
+**/startup_test.txt
+**/benchmark.txt
+**/preview.ppm
+*.exe
+*.dll
+*.pdb
+*.log
+*.zip
+/release/
+/Preview.png
+/Thumbs.db
+/.idea/
+/.vscode/

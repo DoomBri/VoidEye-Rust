@@ -1,10 +1,7 @@
-#![windows_subsystem = "windows"]
-mod art;
-mod audio;
-
 use art::Art;
 use audio::Audio;
-use serde::{Deserialize, Serialize};
+use crate::config::Config;
+use crate::coverage::{fully_covered, Rect};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::{
@@ -18,6 +15,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
     Graphics::Gdi::*,
     System::{
         LibraryLoader::GetModuleHandleW, Registry::*, StationsAndDesktops::*,
@@ -38,61 +36,11 @@ const TOP: u32 = 9;
 const FULL: u32 = 10;
 const ESCAPE: u32 = 11;
 const FPS: u32 = 12;
+const AUTOHIDE: u32 = 13;
 const TRAY_EVENT: u32 = WM_APP + 17;
 const CONTROL: u32 = WM_APP + 19;
 static COMMAND: AtomicU32 = AtomicU32::new(0);
 static TASKBAR: AtomicU32 = AtomicU32::new(0);
-
-#[derive(Serialize, Deserialize)]
-#[serde(default)]
-struct Config {
-    wallpaper_fps: u32,
-    window_fps: u32,
-    background_volume: u8,
-    blink_volume: u8,
-    background_sound: bool,
-    blink_sound: bool,
-    pause_on_fullscreen: bool,
-    pause_on_lock: bool,
-    topmost: bool,
-}
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            wallpaper_fps: 30,
-            window_fps: 60,
-            background_volume: 30,
-            blink_volume: 55,
-            background_sound: true,
-            blink_sound: true,
-            pause_on_fullscreen: true,
-            pause_on_lock: true,
-            topmost: false,
-        }
-    }
-}
-impl Config {
-    fn load(path: &Path) -> Self {
-        let mut s: Self = fs::read(path)
-            .ok()
-            .and_then(|a| serde_json::from_slice(&a).ok())
-            .unwrap_or_default();
-        if ![15, 30, 60].contains(&s.wallpaper_fps) {
-            s.wallpaper_fps = 30;
-        }
-        if ![15, 30, 60].contains(&s.window_fps) {
-            s.window_fps = 60;
-        }
-        s.background_volume = s.background_volume.min(100);
-        s.blink_volume = s.blink_volume.min(100);
-        s
-    }
-    fn save(&self, path: &Path) {
-        if let Ok(value) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, value);
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -177,18 +125,30 @@ unsafe fn register(name: &[u16], instance: HINSTANCE) -> bool {
     RegisterClassW(&wc) != 0
 }
 
-unsafe fn desktop_host() -> HWND {
+unsafe fn desktop_host() -> (HWND, HWND) {
     let prog = FindWindowW(wide("Progman").as_ptr(), null());
     if prog.is_null() {
-        return null_mut();
+        return (null_mut(), null_mut());
+    }
+    let raised = GetWindowLongW(prog, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP != 0;
+    if raised {
+        let icons = FindWindowExW(prog, null_mut(), wide("SHELLDLL_DefView").as_ptr(), null());
+        let worker = wide("WorkerW");
+        if FindWindowExW(prog, null_mut(), worker.as_ptr(), null()).is_null() {
+            let mut response = 0;
+            SendMessageTimeoutW(prog, 0x052c, 0x0d, 1, SMTO_ABORTIFHUNG, 110, &mut response);
+        }
+        return if icons.is_null() { (null_mut(), null_mut()) } else { (prog, icons) };
     }
     let existing = find_wallpaper_layer(prog, false);
     if !existing.is_null() {
-        return existing;
+        return (existing, null_mut());
     }
     let mut response = 0usize;
     SendMessageTimeoutW(prog, 0x052c, 0, 0, SMTO_ABORTIFHUNG, 110, &mut response);
-    find_wallpaper_layer(prog, true)
+    let host = find_wallpaper_layer(prog, true);
+    let icons = FindWindowExW(host, null_mut(), wide("SHELLDLL_DefView").as_ptr(), null());
+    (host, icons)
 }
 
 unsafe fn find_wallpaper_layer(prog: HWND, allow_progman: bool) -> HWND {
@@ -215,13 +175,15 @@ unsafe fn surface(mode: Mode, instance: HINSTANCE, topmost: bool) -> HWND {
     let class = cls();
     match mode {
         Mode::Wallpaper => {
-            let host = desktop_host();
+            let (host, icons) = desktop_host();
+            let raised = !icons.is_null()
+                && GetWindowLongW(host, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP != 0;
             if host.is_null() {
                 return null_mut();
             }
             let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             let win = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if raised { WS_EX_LAYERED } else { 0 },
                 class.as_ptr(),
                 title.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
@@ -235,7 +197,15 @@ unsafe fn surface(mode: Mode, instance: HINSTANCE, topmost: bool) -> HWND {
                 null(),
             );
             if !win.is_null() {
-                SetWindowPos(win, HWND_TOP, 0, 0, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                if raised && SetLayeredWindowAttributes(win, 0, 255, LWA_ALPHA) == 0 {
+                    DestroyWindow(win);
+                    return null_mut();
+                }
+                let insert_after = if icons.is_null() { HWND_TOP } else { icons };
+                if SetWindowPos(win, insert_after, 0, 0, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) == 0 {
+                    DestroyWindow(win);
+                    return null_mut();
+                }
             }
             win
         }
@@ -420,6 +390,7 @@ unsafe fn tray_menu(hwnd: HWND, c: &Config) -> u32 {
         AppendMenuW(menu, MF_POPUP, sub as usize, wide(label).as_ptr());
     }
     add(menu, AUTOSTART, "Start with Windows", startup_enabled());
+    add(menu, AUTOHIDE, "Automatically hide Windows taskbar", c.taskbar_autohide);
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     add(menu, EXIT, "Exit", false);
     let mut pt = zeroed();
@@ -474,27 +445,90 @@ unsafe fn paused(win: HWND, c: &Config) -> bool {
     if matches!(state, 2 | 3 | 4) {
         return true;
     }
-    let fg = GetForegroundWindow();
-    if fg.is_null() || fg == win || IsWindowVisible(fg) == 0 {
+    desktop_covered(win)
+}
+
+unsafe fn set_taskbar_autohide(enabled: bool) {
+    let hwnd = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
+    if hwnd.is_null() {
+        return;
+    }
+    let mut appbar: APPBARDATA = zeroed();
+    appbar.cbSize = size_of::<APPBARDATA>() as u32;
+    appbar.hWnd = hwnd;
+    let state = SHAppBarMessage(ABM_GETSTATE, &mut appbar);
+    if (state & ABS_AUTOHIDE as usize != 0) != enabled {
+        appbar.lParam = ((state & !(ABS_AUTOHIDE as usize))
+            | if enabled { ABS_AUTOHIDE as usize } else { 0 }) as isize;
+        SHAppBarMessage(ABM_SETSTATE, &mut appbar);
+    }
+}
+
+unsafe fn desktop_covered(win: HWND) -> bool {
+    if win.is_null() {
+        return true;
+    }
+    let monitor = MonitorFromWindow(win, MONITOR_DEFAULTTOPRIMARY);
+    let mut info: MONITORINFO = zeroed();
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(monitor, &mut info) == 0 {
         return false;
     }
-    let mut cls = [0u16; 128];
-    let n = GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32);
-    if n <= 0 {
-        return false;
+    // The Windows taskbar uses the remainder of this monitor.
+    let area = rect(info.rcWork);
+    let desktop = GetAncestor(win, GA_ROOT);
+    let mut covers = Vec::new();
+    let mut window = GetTopWindow(null_mut());
+    while !window.is_null() && window != desktop {
+        if let Some(bounds) = app_bounds(window) {
+            if bounds.covers(area) {
+                return true;
+            }
+            if bounds.intersects(area) {
+                covers.push(bounds);
+            }
+        }
+        window = GetWindow(window, GW_HWNDNEXT);
     }
-    if matches!(
+    fully_covered(area, &covers)
+}
+
+fn rect(r: RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right, r.bottom)
+}
+
+unsafe fn app_bounds(window: HWND) -> Option<Rect> {
+    if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+        return None;
+    }
+    let style = GetWindowLongW(window, GWL_EXSTYLE) as u32;
+    if style & (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
+        && IsZoomed(window) == 0
+        && window != GetForegroundWindow()
+    {
+        return None;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(window, cls.as_mut_ptr(), cls.len() as i32);
+    if n <= 0 || matches!(
         String::from_utf16_lossy(&cls[..n as usize]).as_str(),
-        "WorkerW" | "Progman" | "Shell_TrayWnd" | "Windows.UI.Core.CoreWindow"
+        "WorkerW" | "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "DV2ControlHost"
     ) {
-        return false;
+        return None;
     }
-    let mut r = zeroed();
-    GetWindowRect(fg, &mut r) != 0
-        && r.left <= 0
-        && r.top <= 0
-        && r.right >= GetSystemMetrics(SM_CXSCREEN)
-        && r.bottom >= GetSystemMetrics(SM_CYSCREEN)
+    let mut cloaked = 0u32;
+    DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4);
+    if cloaked != 0 {
+        return None;
+    }
+    let mut bounds: RECT = zeroed();
+    let visible_frame = IsZoomed(window) == 0
+        && DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut bounds as *mut RECT).cast(), size_of::<RECT>() as u32) == 0;
+    if !visible_frame && GetWindowRect(window, &mut bounds) == 0 {
+        return None;
+    }
+    Some(rect(bounds))
 }
 
 unsafe fn draw(win: HWND, art: &mut Art, t: f32, gaze: (f32, f32), blink: f32, pupil: f32) {
@@ -575,7 +609,7 @@ unsafe fn run() -> Result<(), String> {
         return if Audio::probe() {
             Ok(())
         } else {
-            Err("Audio test: waveOut open, queue or resume failed".into())
+            Err("Audio test: waveOut open, queue, pause or resume failed".into())
         };
     }
     if has("--benchmark") {
@@ -667,10 +701,11 @@ unsafe fn run() -> Result<(), String> {
         ambient: None,
         blink: None,
     };
-    let mut audio_ready = smoke;
     let started = Instant::now();
     let mut last = started;
     let mut next_check = started;
+    let mut next_taskbar_check = started;
+    let mut next_audio_retry = started;
     let mut t = 0.0_f32;
     let mut blink_at = -1.0_f32;
     let mut next_blink = 3.6_f32;
@@ -705,6 +740,7 @@ unsafe fn run() -> Result<(), String> {
             mode = next_mode;
             win = surface(mode, inst, cfg.topmost);
             next_check = Instant::now();
+            next_taskbar_check = next_check;
             suspended = false;
             restore = None;
         }
@@ -719,6 +755,10 @@ unsafe fn run() -> Result<(), String> {
                         wave.stop();
                     }
                 }
+            }
+            AUTOHIDE => {
+                cfg.taskbar_autohide = !cfg.taskbar_autohide;
+                set_taskbar_autohide(cfg.taskbar_autohide);
             }
             AUTOSTART => {
                 let _ = set_startup(&exe, !startup_enabled());
@@ -807,7 +847,7 @@ unsafe fn run() -> Result<(), String> {
         }
         if mode == Mode::Wallpaper && turn >= next_check {
             let missing = win.is_null() || IsWindow(win) == 0 || GetParent(win).is_null();
-            next_check = turn + Duration::from_millis(if missing { 90 } else { 650 });
+            next_check = turn + Duration::from_millis(if missing { 90 } else { 140 });
             if missing {
                 if !win.is_null() && IsWindow(win) != 0 {
                     DestroyWindow(win);
@@ -816,9 +856,14 @@ unsafe fn run() -> Result<(), String> {
             }
             suspended = !smoke && paused(win, &cfg);
         }
+        if !smoke && mode == Mode::Wallpaper && cfg.taskbar_autohide && turn >= next_taskbar_check {
+            set_taskbar_autohide(true);
+            next_taskbar_check = turn + Duration::from_secs(2);
+        }
         let active = mode != Mode::Tray
             && !win.is_null()
             && IsWindow(win) != 0
+            && (smoke || IsWindowVisible(win) != 0)
             && IsIconic(win) == 0
             && (mode != Mode::Wallpaper || !suspended);
         if let Some(wave) = &mut audio.ambient {
@@ -875,9 +920,9 @@ unsafe fn run() -> Result<(), String> {
             tray(control, NIM_ADD);
             tray_ready = true;
         }
-        if !audio_ready && active && frames >= 3 {
-            audio = Audio::new(cfg.background_volume, cfg.blink_volume, false);
-            audio_ready = true;
+        if !smoke && active && frames >= 3 && turn >= next_audio_retry {
+            audio.ensure_devices(cfg.background_volume, cfg.blink_volume);
+            next_audio_retry = turn + Duration::from_secs(2);
         }
         if smoke && (frames >= 4 || started.elapsed() > Duration::from_secs(6)) {
             break;
@@ -907,7 +952,7 @@ unsafe fn run() -> Result<(), String> {
     DestroyWindow(control);
     CloseHandle(mutex);
     if smoke && frames < 4 {
-        return Err("Smoke test: no wallpaper frames".into());
+        return Err("Smoke test: the render surface did not draw four frames".into());
     }
     Ok(())
 }

@@ -1,0 +1,58 @@
+name: Build Windows release candidate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Test and build
+        shell: pwsh
+        run: |
+          cargo +stable test --release --locked --manifest-path Source/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --release --locked --manifest-path Source/Cargo.toml
+          exit $LASTEXITCODE
+      - name: Package release candidate
+        shell: pwsh
+        run: ./tools/package-release.ps1 -Exe Source/target/release/void-eye.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: void-eye-windows-x64
+          path: release/
+          if-no-files-found: error
+
+  linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test Linux x64
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup target add --toolchain stable x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools xvfb
+          cargo +stable test --release --locked --target x86_64-unknown-linux-musl --manifest-path Source/Cargo.toml
+          cargo +stable build --release --locked --target x86_64-unknown-linux-musl --manifest-path Source/Cargo.toml
+          xvfb-run -a Source/target/x86_64-unknown-linux-musl/release/void-eye --window --smoke-test
+          xvfb-run -a Source/target/x86_64-unknown-linux-musl/release/void-eye --wallpaper --smoke-test
+      - name: Package Linux
+        run: |
+          mkdir -p release
+          tar -czf release/VoidEye-Linux-x86_64.tar.gz -C Source/target/x86_64-unknown-linux-musl/release void-eye -C "$GITHUB_WORKSPACE" README.md
+          (cd release && sha256sum VoidEye-Linux-x86_64.tar.gz > SHA256SUMS-linux.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: void-eye-linux-x64
+          path: release/
+          if-no-files-found: error

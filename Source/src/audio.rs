@@ -9,29 +9,30 @@ pub struct Audio {
     pub blink: Option<Wave>,
 }
 impl Audio {
-    pub fn new(bg: u8, blink: u8, silent: bool) -> Self {
-        if silent {
-            return Self {
-                ambient: None,
-                blink: None,
-            };
+    pub fn ensure_devices(&mut self, bg: u8, blink: u8) {
+        if self.ambient.is_none() {
+            self.ambient = Wave::open(include_bytes!("../assets/background.pcm"), bg, true);
         }
-        Self {
-            ambient: Wave::open(include_bytes!("../assets/background.pcm"), bg, true),
-            blink: Wave::open(include_bytes!("../assets/blink.pcm"), blink, false),
+        if self.blink.is_none() {
+            self.blink = Wave::open(include_bytes!("../assets/blink.pcm"), blink, false);
         }
     }
     pub fn probe() -> bool {
-        let mut audio = Self::new(0, 0, false);
+        let mut audio = Self {
+            ambient: None,
+            blink: None,
+        };
+        audio.ensure_devices(0, 0);
         let (Some(ambient), Some(blink)) = (&mut audio.ambient, &mut audio.blink) else {
             return false;
         };
         ambient.play();
         blink.play();
         let concurrent = ambient.queued && blink.queued;
-        let paused = unsafe { waveOutPause(ambient.out) } == 0;
-        let resumed = unsafe { waveOutRestart(ambient.out) } == 0;
-        concurrent && paused && resumed
+        ambient.pause();
+        let paused = !ambient.active;
+        ambient.play();
+        concurrent && paused && ambient.active
     }
 }
 
@@ -71,10 +72,6 @@ impl Wave {
         wave.scale(volume);
         wave.header.lpData = wave.samples.as_mut_ptr().cast();
         wave.header.dwBufferLength = (wave.samples.len() * 2) as u32;
-        if looping {
-            wave.header.dwFlags = WHDR_BEGINLOOP | WHDR_ENDLOOP;
-            wave.header.dwLoops = u32::MAX;
-        }
         if unsafe { waveOutPrepareHeader(wave.out, &mut *wave.header, size_of::<WAVEHDR>() as u32) }
             != 0
         {
@@ -89,11 +86,12 @@ impl Wave {
     }
     pub fn volume(&mut self, v: u8) {
         self.stop();
-        self.scale(v);
+        if !self.queued {
+            self.scale(v);
+        }
     }
     pub fn stop(&mut self) {
-        if self.queued {
-            unsafe { waveOutReset(self.out) };
+        if self.queued && unsafe { waveOutReset(self.out) } == 0 {
             self.queued = false;
             self.active = false;
         }
@@ -102,26 +100,32 @@ impl Wave {
         if !self.looping {
             self.stop();
         }
-        if !self.queued {
-            if unsafe { waveOutWrite(self.out, &mut *self.header, size_of::<WAVEHDR>() as u32) }
-                == 0
-            {
-                self.queued = true;
-                self.active = true;
-            }
-        } else if !self.active {
-            unsafe {
-                waveOutRestart(self.out);
-            }
-            self.active = true;
+        // Drivers report completion on the prepared header. Requeue in software
+        // so ambient audio works even when waveOut ignores driver loop flags.
+        if self.queued
+            && unsafe { std::ptr::read_volatile(std::ptr::addr_of!(self.header.dwFlags)) }
+                & WHDR_DONE
+                != 0
+        {
+            self.queued = false;
         }
+        if !self.active && unsafe { waveOutRestart(self.out) } != 0 {
+            return;
+        }
+        if !self.queued {
+            self.queued = unsafe {
+                waveOutWrite(self.out, &mut *self.header, size_of::<WAVEHDR>() as u32) == 0
+            };
+        }
+        self.active = self.queued;
     }
     pub fn pause(&mut self) {
         if self.active {
-            unsafe {
-                waveOutPause(self.out);
+            if unsafe { waveOutPause(self.out) } == 0 {
+                self.active = false;
+            } else {
+                self.stop();
             }
-            self.active = false;
         }
     }
 }
