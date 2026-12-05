@@ -112,17 +112,28 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 
+unsafe fn app_icon(instance: HINSTANCE, small: bool) -> HICON {
+    let (width, height) = if small {
+        (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON))
+    } else {
+        (GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON))
+    };
+    LoadImageW(instance, 1usize as *const u16, IMAGE_ICON, width, height, LR_SHARED) as HICON
+}
+
 unsafe fn register(name: &[u16], instance: HINSTANCE) -> bool {
-    let wc = WNDCLASSW {
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(proc),
         hInstance: instance,
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-        hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+        hIcon: app_icon(instance, false),
+        hIconSm: app_icon(instance, true),
         lpszClassName: name.as_ptr(),
         ..zeroed()
     };
-    RegisterClassW(&wc) != 0
+    RegisterClassExW(&wc) != 0
 }
 
 unsafe fn desktop_host() -> (HWND, HWND) {
@@ -237,7 +248,7 @@ unsafe fn tray(hwnd: HWND, operation: u32) {
     icon.uID = 1;
     icon.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     icon.uCallbackMessage = TRAY_EVENT;
-    icon.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+    icon.hIcon = app_icon(GetModuleHandleW(null()), true);
     let title = wide("Void Eye Rust");
     icon.szTip[..title.len()].copy_from_slice(&title);
     Shell_NotifyIconW(operation, &icon);
